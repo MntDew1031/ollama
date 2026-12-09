@@ -10,6 +10,15 @@ import (
 // before verification, keeping at least one draft.
 const dflashCut = 0.15
 
+// batchDraftCap caps each round's drafts when several rounds share one
+// verification forward. The confidence cut judges each request alone, but
+// shared rows read more experts, so a long draft that pays for itself solo
+// slows every request in the batch. The cap was chosen by sweeping one to
+// seven drafts with Inkling 2 Mini on M5 Ultra, M2 Ultra and M4 Pro, serving
+// two to four requests greedily and at temperature 1: three was the best or
+// close to it everywhere, while longer caps lost the most on smaller GPUs.
+const batchDraftCap = 3
+
 // chosenProbs reads each drafted token's probability: the drafter's
 // confidence where the proposal is a point mass, else the proposal's.
 func chosenProbs(c *draftCandidates) []float32 {
@@ -76,14 +85,18 @@ func cutCandidates(c *draftCandidates) *draftCandidates {
 
 // cutRounds applies the confidence cut to equal-length rounds that share one
 // verification forward. Every round keeps the most drafts any of them keeps,
-// so the rounds stay one forward. Rounds without the cut keep them all.
+// up to batchDraftCap, so the rounds stay one forward. Rounds without the cut
+// keep them all.
 func cutRounds(rounds []draftRound) {
 	keep := 0
 	for _, r := range rounds {
-		if !r.s.fixedDepth || !r.s.spec.confidenceCut {
+		if !r.s.cuts() {
 			return
 		}
 		keep = max(keep, draftKeep(r.candidates))
+	}
+	if len(rounds) > 1 {
+		keep = min(keep, batchDraftCap)
 	}
 	for i := range rounds {
 		rounds[i].candidates = rounds[i].candidates.truncate(keep)
